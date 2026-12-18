@@ -1,0 +1,881 @@
+
+# ============================================================
+# APP.PY
+# Main application for AI Interviewer
+# Includes Supabase Sign In / Sign Up authentication.
+# ============================================================
+
+import streamlit as st
+import streamlit.components.v1 as components
+
+from auth import sign_out, is_authenticated
+from auth_ui import show_auth_page
+
+from utils import read_resume, clean_one_line
+from ai_helpers import make_questions, score_interview
+
+from avatar import (
+    get_minutes_left,
+    create_interviewer,
+    get_conversation_text,
+    E9,
+    E12,
+    E13
+)
+
+
+# ============================================================
+# 1. PAGE CONFIGURATION
+# ============================================================
+
+st.set_page_config(
+    page_title="AI Interviewer",
+    page_icon="🎙️",
+    layout="centered"
+)
+
+
+# ============================================================
+# 2. AUTHENTICATION GATE
+# ============================================================
+
+# Users must sign in before accessing the interview application.
+
+if not is_authenticated():
+
+    show_auth_page()
+
+    st.stop()
+
+
+# ============================================================
+# 3. SESSION INITIALIZATION
+# ============================================================
+
+def initialize_session():
+
+    defaults = {
+        "screen": 1,
+        "minutes_left": None,
+        "name": st.session_state.get("user_name", "Candidate"),
+        "role": "",
+        "resume_text": "",
+        "resume_filename": "",
+        "questions": [],
+        "interview_mode": "",
+        "agent_id": None,
+        "conversation_text": "",
+        "answers": ["", "", ""],
+        "results": None,
+        "error_message": ""
+    }
+
+    for key, value in defaults.items():
+
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+    # Check available video minutes once per interview session.
+    if st.session_state.minutes_left is None:
+
+        st.session_state.minutes_left = get_minutes_left()
+
+
+# Clear interview data without deleting the signed-in account.
+def start_over():
+
+    interview_keys = [
+        "screen",
+        "minutes_left",
+        "name",
+        "role",
+        "resume_text",
+        "resume_filename",
+        "questions",
+        "interview_mode",
+        "agent_id",
+        "conversation_text",
+        "answers",
+        "results",
+        "error_message",
+        "answer_0",
+        "answer_1",
+        "answer_2"
+    ]
+
+    for key in interview_keys:
+
+        st.session_state.pop(key, None)
+
+    initialize_session()
+
+    st.rerun()
+
+
+initialize_session()
+
+
+# ============================================================
+# 4. GENERAL HELPERS
+# ============================================================
+
+def show_header():
+
+    st.title("🎙️ AI Interviewer")
+
+    st.caption(
+        "Your personal AI-powered interview practice partner."
+    )
+
+    st.divider()
+
+
+def show_error():
+
+    if st.session_state.error_message:
+
+        st.error(st.session_state.error_message)
+
+
+def show_progress():
+
+    labels = [
+        "Welcome",
+        "Role",
+        "Resume",
+        "Interview type",
+        "Interview",
+        "Scoring",
+        "Results"
+    ]
+
+    current = min(st.session_state.screen, 7)
+
+    st.progress(current / 7)
+
+    st.caption(
+        f"Step {current} of 7 · {labels[current - 1]}"
+    )
+
+
+def go_to_screen(number):
+
+    st.session_state.screen = number
+
+    st.session_state.error_message = ""
+
+    st.rerun()
+
+
+def build_text_transcript(answers):
+
+    lines = []
+
+    for index, question in enumerate(
+        st.session_state.questions
+    ):
+
+        lines.append(
+            f"Interviewer: {question}"
+        )
+
+        answer = answers[index].strip()
+
+        if answer:
+
+            lines.append(
+                f"Candidate: {answer}"
+            )
+
+        else:
+
+            lines.append(
+                "Candidate: No answer provided."
+            )
+
+    return "\n".join(lines)
+
+
+def generate_scorecard():
+
+    try:
+
+        with st.spinner(
+            "AI is evaluating your interview answers..."
+        ):
+
+            results = score_interview(
+                st.session_state.role,
+                st.session_state.resume_text,
+                st.session_state.questions,
+                st.session_state.conversation_text
+            )
+
+        st.session_state.results = results
+
+        st.session_state.screen = 7
+
+        st.session_state.error_message = ""
+
+        st.rerun()
+
+    except Exception as error:
+
+        st.session_state.error_message = str(error)
+
+
+# ============================================================
+# 5. SIDEBAR
+# ============================================================
+
+with st.sidebar:
+
+    st.subheader("🎙️ AI Interviewer")
+
+    st.caption(
+        f"Signed in as: {st.session_state.get('user_name', 'Candidate')}"
+    )
+
+    st.caption(
+        st.session_state.get("user_email", "")
+    )
+
+    st.divider()
+
+    if st.session_state.screen > 1:
+
+        st.caption(
+            f"Candidate: {st.session_state.name}"
+        )
+
+        st.caption(
+            f"Role: {st.session_state.role}"
+        )
+
+        st.divider()
+
+        if st.button(
+            "↻ Start over",
+            use_container_width=True
+        ):
+
+            start_over()
+
+    if st.button(
+        "Log out",
+        use_container_width=True
+    ):
+
+        sign_out()
+
+
+# ============================================================
+# 6. HEADER AND PROGRESS
+# ============================================================
+
+show_header()
+
+show_progress()
+
+show_error()
+
+
+# ============================================================
+# SCREEN 1 — WELCOME AND NAME
+# ============================================================
+
+if st.session_state.screen == 1:
+
+    st.subheader("Welcome!")
+
+    st.write(
+        "Practise your next job interview with an AI interviewer. "
+        "Upload your resume, answer three questions, and receive "
+        "personalized feedback."
+    )
+
+    st.write("First, what should we call you?")
+
+    name = st.text_input(
+        "Your name",
+        value=st.session_state.name,
+        max_chars=40,
+        placeholder="Enter your name"
+    )
+
+    if st.session_state.minutes_left is None:
+
+        st.info(
+            "Avatar minutes could not be checked. "
+            "You can still try video mode."
+        )
+
+    else:
+
+        st.caption(
+            f"Remaining free video minutes: "
+            f"{st.session_state.minutes_left}"
+        )
+
+    if st.button(
+        "Continue",
+        type="primary",
+        use_container_width=True
+    ):
+
+        name = clean_one_line(name, 40)
+
+        if not name:
+
+            st.error(
+                "Please type your name so I know what to call you."
+            )
+
+        else:
+
+            st.session_state.name = name
+
+            go_to_screen(2)
+
+
+# ============================================================
+# SCREEN 2 — JOB ROLE
+# ============================================================
+
+elif st.session_state.screen == 2:
+
+    st.subheader(
+        "Which role are you applying for?"
+    )
+
+    role = st.text_input(
+        "Job role",
+        value=st.session_state.role,
+        max_chars=60,
+        placeholder="Example: Machine Learning Engineer"
+    )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        if st.button(
+            "← Back",
+            use_container_width=True
+        ):
+
+            go_to_screen(1)
+
+    with col2:
+
+        if st.button(
+            "Continue",
+            type="primary",
+            use_container_width=True
+        ):
+
+            role = clean_one_line(role, 60)
+
+            if not role:
+
+                st.error(
+                    "Please type the role you are applying for."
+                )
+
+            else:
+
+                st.session_state.role = role
+
+                go_to_screen(3)
+
+
+# ============================================================
+# SCREEN 3 — RESUME UPLOAD AND QUESTION GENERATION
+# ============================================================
+
+elif st.session_state.screen == 3:
+
+    st.subheader("Upload your resume")
+
+    st.write(
+        "Upload a PDF resume so the AI can prepare questions "
+        "based on your experience and projects."
+    )
+
+    uploaded_file = st.file_uploader(
+        "Choose your resume",
+        type=["pdf"],
+        accept_multiple_files=False
+    )
+
+    st.caption(
+        "PDF only · Maximum file size: 5 MB"
+    )
+
+    if st.button(
+        "Generate interview questions",
+        type="primary",
+        use_container_width=True
+    ):
+
+        if uploaded_file is None:
+
+            st.error(
+                "Please upload your resume first."
+            )
+
+        elif uploaded_file.size > 5 * 1024 * 1024:
+
+            st.error(
+                "Your resume must be smaller than 5 MB."
+            )
+
+        else:
+
+            try:
+
+                with st.spinner("Reading your resume..."):
+
+                    resume_text = read_resume(uploaded_file)
+
+                st.session_state.resume_text = resume_text
+
+                st.session_state.resume_filename = uploaded_file.name
+
+                with st.spinner(
+                    "Preparing your 3 interview questions..."
+                ):
+
+                    questions = make_questions(
+                        st.session_state.role,
+                        resume_text
+                    )
+
+                st.session_state.questions = questions
+
+                go_to_screen(4)
+
+            except Exception as error:
+
+                st.session_state.error_message = str(error)
+
+                st.rerun()
+
+
+# ============================================================
+# SCREEN 4 — CHOOSE INTERVIEW MODE
+# ============================================================
+
+elif st.session_state.screen == 4:
+
+    st.subheader(
+        "Choose your interview experience"
+    )
+
+    st.write(
+        "Your interview contains the same three personalized "
+        "questions in both modes."
+    )
+
+    st.divider()
+
+    st.markdown("### 🎥 Video interview")
+
+    st.write(
+        "Talk with a virtual AI interviewer using your "
+        "microphone and camera."
+    )
+
+    video_disabled = (
+        st.session_state.minutes_left is not None
+        and st.session_state.minutes_left < 2
+    )
+
+    if video_disabled:
+
+        st.warning(E9)
+
+    if st.button(
+        "Start video interview",
+        disabled=video_disabled,
+        type="primary",
+        use_container_width=True
+    ):
+
+        try:
+
+            with st.spinner(
+                "Preparing your video interviewer..."
+            ):
+
+                agent_id = create_interviewer(
+                    st.session_state.name,
+                    st.session_state.role,
+                    st.session_state.questions
+                )
+
+            st.session_state.agent_id = agent_id
+
+            st.session_state.interview_mode = "video"
+
+            go_to_screen(5)
+
+        except Exception as error:
+
+            st.session_state.error_message = str(error)
+
+            st.rerun()
+
+    st.divider()
+
+    st.markdown("### 💬 Text interview")
+
+    st.write(
+        "Answer the three questions by typing your responses."
+    )
+
+    if st.button(
+        "Start text interview",
+        use_container_width=True
+    ):
+
+        st.session_state.interview_mode = "text"
+
+        go_to_screen(5)
+
+    st.divider()
+
+    if st.button(
+        "← Back",
+        use_container_width=True
+    ):
+
+        go_to_screen(3)
+
+
+# ============================================================
+# SCREEN 5 — INTERVIEW
+# ============================================================
+
+elif st.session_state.screen == 5:
+
+    st.subheader("Your interview")
+
+    # --------------------------------------------------------
+    # VIDEO INTERVIEW
+    # --------------------------------------------------------
+
+    if st.session_state.interview_mode == "video":
+
+        st.write(
+            "Your AI interviewer is ready. Allow microphone "
+            "and camera access if your browser asks."
+        )
+
+        agent_url = (
+            f"https://bey.chat/{st.session_state.agent_id}"
+        )
+
+        st.link_button(
+            "Open video interview in a new tab",
+            agent_url,
+            use_container_width=True
+        )
+
+        components.iframe(
+            agent_url,
+            height=620,
+            scrolling=True
+        )
+
+        st.info(
+            "Complete all three questions before selecting "
+            "'Finish interview'."
+        )
+
+        if st.button(
+            "Finish interview and submit",
+            type="primary",
+            use_container_width=True
+        ):
+
+            try:
+
+                with st.spinner(
+                    "Retrieving your interview transcript..."
+                ):
+
+                    conversation = get_conversation_text(
+                        st.session_state.agent_id
+                    )
+
+                st.session_state.conversation_text = conversation
+
+                go_to_screen(6)
+
+            except Exception as error:
+
+                st.session_state.error_message = str(error)
+
+                st.rerun()
+
+        # Retry transcript retrieval.
+        if st.session_state.error_message == E12:
+
+            if st.button(
+                "Try retrieving transcript again"
+            ):
+
+                st.session_state.error_message = ""
+
+                try:
+
+                    with st.spinner("Trying again..."):
+
+                        conversation = get_conversation_text(
+                            st.session_state.agent_id
+                        )
+
+                    st.session_state.conversation_text = conversation
+
+                    go_to_screen(6)
+
+                except Exception as error:
+
+                    st.session_state.error_message = str(error)
+
+                    st.rerun()
+
+        # Switch to text mode if no answers were found.
+        if st.session_state.error_message == E13:
+
+            st.warning(
+                "No candidate answers were found in the video transcript."
+            )
+
+            if st.button("Switch to text interview"):
+
+                st.session_state.interview_mode = "text"
+
+                st.session_state.error_message = ""
+
+                go_to_screen(5)
+
+    # --------------------------------------------------------
+    # TEXT INTERVIEW
+    # --------------------------------------------------------
+
+    elif st.session_state.interview_mode == "text":
+
+        st.write(
+            "Answer each question in your own words. "
+            "You can leave questions unanswered."
+        )
+
+        answers = []
+
+        for index, question in enumerate(
+            st.session_state.questions
+        ):
+
+            st.markdown(
+                f"### Question {index + 1}"
+            )
+
+            st.write(question)
+
+            answer = st.text_area(
+                f"Your answer {index + 1}",
+                value=st.session_state.answers[index],
+                key=f"answer_{index}",
+                height=140,
+                placeholder="Type your answer here..."
+            )
+
+            answers.append(answer)
+
+        if st.button(
+            "Submit interview",
+            type="primary",
+            use_container_width=True
+        ):
+
+            if not any(
+                answer.strip() for answer in answers
+            ):
+
+                st.error(
+                    "Please answer at least one question "
+                    "before submitting."
+                )
+
+            else:
+
+                st.session_state.answers = answers
+
+                st.session_state.conversation_text = (
+                    build_text_transcript(answers)
+                )
+
+                go_to_screen(6)
+
+
+# ============================================================
+# SCREEN 6 — AI SCORING
+# ============================================================
+
+elif st.session_state.screen == 6:
+
+    st.subheader("Interview submitted!")
+
+    st.write(
+        "Your answers have been received. The AI is ready "
+        "to evaluate your interview using the same scoring criteria."
+    )
+
+    st.info(
+        "The evaluation considers answer quality, relevance, "
+        "technical understanding, and your resume."
+    )
+
+    if st.button(
+        "Generate my scorecard",
+        type="primary",
+        use_container_width=True
+    ):
+
+        generate_scorecard()
+
+    if st.session_state.error_message:
+
+        st.error(st.session_state.error_message)
+
+        if st.button(
+            "Try scoring again",
+            use_container_width=True
+        ):
+
+            st.session_state.error_message = ""
+
+            generate_scorecard()
+
+
+# ============================================================
+# SCREEN 7 — FINAL SCORECARD
+# ============================================================
+
+elif st.session_state.screen == 7:
+
+    st.subheader("Your interview scorecard")
+
+    results = st.session_state.results
+
+    if results is None:
+
+        st.error(
+            "Your scorecard is unavailable. Please start over."
+        )
+
+    else:
+
+        interview_score = results["interview_score"]
+
+        resume_fit = results["resume_fit_percent"]
+
+        st.markdown("### Overall interview score")
+
+        st.metric(
+            "Interview score",
+            f"{interview_score}/100"
+        )
+
+        st.progress(
+            interview_score / 100
+        )
+
+        st.markdown("### Resume fit")
+
+        st.metric(
+            "Resume fit for this role",
+            f"{resume_fit}%"
+        )
+
+        st.progress(
+            resume_fit / 100
+        )
+
+        st.divider()
+
+        st.markdown(
+            "### Question-by-question evaluation"
+        )
+
+        for index, answer in enumerate(
+            results["answers"]
+        ):
+
+            st.markdown(
+                f"#### Question {index + 1}"
+            )
+
+            st.write(
+                st.session_state.questions[index]
+            )
+
+            st.metric(
+                "Answer score",
+                f"{answer['score']}/10"
+            )
+
+            st.write("**Feedback**")
+
+            st.write(answer["summary"])
+
+            st.write("**Missing points**")
+
+            if answer["missing"]:
+
+                for point in answer["missing"]:
+
+                    st.write(f"- {point}")
+
+            else:
+
+                st.write(
+                    "No major missing points identified."
+                )
+
+            st.divider()
+
+        st.markdown("### Skills to improve")
+
+        for skill in results["missing_skills"]:
+
+            st.write(f"- {skill}")
+
+        st.divider()
+
+        st.markdown("### Recommended project")
+
+        st.write(
+            results["project_idea"]
+        )
+
+        st.divider()
+
+        st.success(
+            "Your interview evaluation is complete!"
+        )
+
+        if st.button(
+            "Start a new interview",
+            type="primary",
+            use_container_width=True
+        ):
+
+            start_over()
+
+
+# ============================================================
+# END OF APPLICATION
+# ============================================================
